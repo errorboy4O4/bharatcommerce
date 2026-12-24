@@ -1,17 +1,21 @@
 -- ============================================================
--- BharatCommerce — Query 02: RFM Customer Segmentation
+-- BharatCommerce — Query 02: RFM Customer Groups
 -- ============================================================
 -- Business Question:
---   Who are our best customers? Who is about to churn?
---   Segment all customers by Recency, Frequency, Monetary value.
+--   How recently, how often and how much do customers buy?
 --
 -- SQL Concepts Used:
 --   ✓ Multiple CTEs — 3 chained steps
---   ✓ Window Function: NTILE() — split into quintiles
---   ✓ CASE WHEN — complex segmentation logic
+--   ✓ Window Function: PERCENT_RANK() — equal spend gets equal rank
+--   ✓ CASE WHEN — group logic
 --   ✓ Multi-table JOIN — orders + order_items + customers
 --   ✓ Aggregation — COUNT(DISTINCT), SUM, julianday()
---   ✓ Subquery — reference date for recency calculation
+--
+-- Why frequency is the real order count and not NTILE(5):
+--   97% of customers ordered exactly once. NTILE(5) splits those
+--   ties at random into scores 1 to 5, so one-time buyers end up
+--   labelled as loyal. Only two values are useful here: one order,
+--   or more than one.
 --
 -- IMPORTANT: We use customer_unique_id, NOT customer_id.
 --   The same person can have multiple customer_id values
@@ -19,15 +23,22 @@
 --   true unique identifier for a person.
 -- ============================================================
 
-WITH rfm_raw AS (
-    -- Step 1: Calculate raw R, F, M values per customer
-    -- Recency  = days since last purchase (from the dataset's max date)
+WITH last_day AS (
+    -- Recency is counted back from the last delivered order in the data
+    SELECT MAX(order_purchase_timestamp) AS last_order
+    FROM orders
+    WHERE order_status = 'delivered'
+),
+
+rfm_raw AS (
+    -- Step 1: Raw values per customer
+    -- Recency   = days since the customer's last order
     -- Frequency = number of distinct orders
-    -- Monetary  = total amount spent (price + freight)
+    -- Monetary  = total spent (price + freight)
     SELECT
         c.customer_unique_id,
         CAST(
-            julianday((SELECT MAX(order_purchase_timestamp) FROM orders))
+            julianday((SELECT last_order FROM last_day))
             - julianday(MAX(o.order_purchase_timestamp))
         AS INTEGER) AS recency_days,
         COUNT(DISTINCT o.order_id) AS frequency,
@@ -39,70 +50,32 @@ WITH rfm_raw AS (
     GROUP BY c.customer_unique_id
 ),
 
-rfm_scores AS (
-    -- Step 2: Score each dimension 1-5 using NTILE
-    -- Recency: ORDER BY DESC because MORE days = WORSE (score 1)
-    -- Frequency: ORDER BY ASC because MORE orders = BETTER (score 5)
-    -- Monetary: ORDER BY ASC because MORE spend = BETTER (score 5)
+rfm_flags AS (
+    -- Step 2: One yes/no answer per dimension
     SELECT
         customer_unique_id,
         recency_days,
         frequency,
         monetary,
-        NTILE(5) OVER (ORDER BY recency_days DESC) AS r_score,
-        NTILE(5) OVER (ORDER BY frequency ASC) AS f_score,
-        NTILE(5) OVER (ORDER BY monetary ASC) AS m_score
+        recency_days <= 180 AS is_recent,
+        frequency > 1 AS is_repeat,
+        PERCENT_RANK() OVER (ORDER BY monetary) >= 0.8 AS is_top_fifth_spend
     FROM rfm_raw
 )
 
--- Step 3: Assign business segments based on score combinations
+-- Step 3: Name each group by what is true of everyone in it
 SELECT
     customer_unique_id,
     recency_days,
     frequency,
     monetary,
-    r_score,
-    f_score,
-    m_score,
     CASE
-        -- Champions: bought recently, buy often, spend a lot
-        WHEN r_score >= 4 AND f_score >= 4 AND m_score >= 4
-            THEN 'Champions'
-
-        -- Loyal Customers: good across all dimensions
-        WHEN r_score >= 3 AND f_score >= 3 AND m_score >= 3
-            THEN 'Loyal Customers'
-
-        -- Potential Loyalists: recent buyers with decent spend but low frequency
-        WHEN r_score >= 4 AND f_score <= 2 AND m_score >= 3
-            THEN 'Potential Loyalists'
-
-        -- New Customers: very recent, first purchase
-        WHEN r_score >= 4 AND f_score = 1
-            THEN 'New Customers'
-
-        -- At Risk: were good customers, haven't bought recently
-        WHEN r_score <= 2 AND f_score >= 3 AND m_score >= 3
-            THEN 'At Risk'
-
-        -- Can't Lose Them: used to spend big, disappearing
-        WHEN r_score <= 2 AND f_score >= 4 AND m_score >= 4
-            THEN 'Cant Lose Them'
-
-        -- Hibernating: low on everything
-        WHEN r_score <= 2 AND f_score <= 2 AND m_score <= 2
-            THEN 'Hibernating'
-
-        -- Need Attention: middle of the road, could go either way
-        WHEN r_score = 3 AND f_score >= 2 AND m_score >= 2
-            THEN 'Need Attention'
-
-        -- About to Sleep: below average recency, low engagement
-        WHEN r_score <= 2 AND f_score <= 2
-            THEN 'About to Sleep'
-
-        -- Everyone else
-        ELSE 'Others'
+        WHEN is_repeat AND is_recent THEN 'Repeat, last 180 days'
+        WHEN is_repeat THEN 'Repeat, older'
+        WHEN is_recent AND is_top_fifth_spend THEN 'One order, last 180 days, high spend'
+        WHEN is_recent THEN 'One order, last 180 days'
+        WHEN is_top_fifth_spend THEN 'One order, older, high spend'
+        ELSE 'One order, older'
     END AS segment
-FROM rfm_scores
-ORDER BY monetary DESC;
+FROM rfm_flags
+ORDER BY monetary DESC, customer_unique_id;

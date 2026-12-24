@@ -17,6 +17,7 @@
 -- ============================================================
 
 WITH seller_delivery AS (
+    -- Rates below count each order once per seller, however many items it has
     -- Step 1: Calculate delivery and shipping metrics per seller
     SELECT
         oi.seller_id,
@@ -36,13 +37,13 @@ WITH seller_delivery AS (
         -- Late delivery rate
         ROUND(
             SUM(CASE
-                WHEN julianday(o.order_delivered_customer_date)
-                     > julianday(o.order_estimated_delivery_date)
+                WHEN date(o.order_delivered_customer_date)
+                     > date(o.order_estimated_delivery_date)
                 THEN 1 ELSE 0
             END) * 100.0 / COUNT(*),
             1
         ) AS late_delivery_pct
-    FROM order_items oi
+    FROM (SELECT DISTINCT seller_id, order_id FROM order_items) oi
     JOIN orders o ON oi.order_id = o.order_id
     JOIN sellers s ON oi.seller_id = s.seller_id
     WHERE o.order_status = 'delivered'
@@ -62,7 +63,7 @@ seller_reviews AS (
             1
         ) AS bad_review_pct,
         COUNT(*) AS total_reviews
-    FROM order_items oi
+    FROM (SELECT DISTINCT seller_id, order_id FROM order_items) oi
     JOIN orders o ON oi.order_id = o.order_id
     JOIN order_reviews r ON o.order_id = r.order_id
     WHERE o.order_status = 'delivered'
@@ -82,7 +83,7 @@ seller_cancellations AS (
             * 100.0 / COUNT(DISTINCT o.order_id),
             1
         ) AS cancellation_pct
-    FROM order_items oi
+    FROM (SELECT DISTINCT seller_id, order_id FROM order_items) oi
     JOIN orders o ON oi.order_id = o.order_id
     GROUP BY oi.seller_id
 ),
