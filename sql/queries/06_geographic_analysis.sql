@@ -32,7 +32,9 @@ WITH state_orders AS (
     FROM orders o
     JOIN customers c ON o.customer_id = c.customer_id
     JOIN order_items oi ON o.order_id = oi.order_id
-    LEFT JOIN order_reviews r ON o.order_id = r.order_id
+    -- One review row per order, so revenue is not counted twice
+    LEFT JOIN (SELECT order_id, AVG(review_score) AS review_score
+               FROM order_reviews GROUP BY order_id) r ON o.order_id = r.order_id
     WHERE o.order_status = 'delivered'
       AND o.order_delivered_customer_date IS NOT NULL
     GROUP BY c.customer_state

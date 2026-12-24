@@ -26,7 +26,8 @@
 WITH delivery_facts AS (
     -- Step 1: Calculate delivery metrics for every delivered order
     -- We compute actual delivery days, estimated days, and whether
-    -- the delivery was late (actual > estimated)
+    -- the delivery was late (arrived after the promised date;
+    -- arriving on the promised date is on time)
     SELECT
         o.order_id,
         c.customer_state,
@@ -39,19 +40,21 @@ WITH delivery_facts AS (
             - julianday(o.order_purchase_timestamp)
         AS INTEGER) AS estimated_delivery_days,
         CAST(
-            julianday(o.order_delivered_customer_date)
-            - julianday(o.order_estimated_delivery_date)
+            julianday(date(o.order_delivered_customer_date))
+            - julianday(date(o.order_estimated_delivery_date))
         AS INTEGER) AS days_vs_estimate,
         CASE
-            WHEN julianday(o.order_delivered_customer_date)
-                 > julianday(o.order_estimated_delivery_date)
+            WHEN date(o.order_delivered_customer_date)
+                 > date(o.order_estimated_delivery_date)
             THEN 1
             ELSE 0
         END AS is_late,
         r.review_score
     FROM orders o
     JOIN customers c ON o.customer_id = c.customer_id
-    LEFT JOIN order_reviews r ON o.order_id = r.order_id
+    -- One review row per order, so an order with two reviews counts once
+    LEFT JOIN (SELECT order_id, AVG(review_score) AS review_score
+               FROM order_reviews GROUP BY order_id) r ON o.order_id = r.order_id
     WHERE o.order_status = 'delivered'
       AND o.order_delivered_customer_date IS NOT NULL
       AND o.order_estimated_delivery_date IS NOT NULL

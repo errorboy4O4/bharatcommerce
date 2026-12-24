@@ -31,7 +31,9 @@ WITH category_metrics AS (
     FROM orders o
     JOIN order_items oi ON o.order_id = oi.order_id
     JOIN products p ON oi.product_id = p.product_id
-    LEFT JOIN order_reviews r ON o.order_id = r.order_id
+    -- One review row per order, so revenue is not counted twice
+    LEFT JOIN (SELECT order_id, AVG(review_score) AS review_score
+               FROM order_reviews GROUP BY order_id) r ON o.order_id = r.order_id
     WHERE o.order_status = 'delivered'
     GROUP BY COALESCE(p.product_category_name_english, 'uncategorized')
     HAVING total_orders >= 20

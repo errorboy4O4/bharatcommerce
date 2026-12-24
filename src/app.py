@@ -1,8 +1,9 @@
 """
 BharatCommerce — E-Commerce Business Intelligence Dashboard
 ============================================================
-A 5-tab interactive BI dashboard analyzing 100K+ orders from
-the Olist Brazilian E-Commerce dataset.
+A 5-tab interactive BI dashboard on 96,478 delivered orders from
+the Olist Brazilian E-Commerce dataset. Numbers in chart titles and
+notes are calculated from the data, not typed in.
 
 Run: streamlit run src/app.py
 """
@@ -42,7 +43,6 @@ st.markdown("""
     }
     [data-testid="stMetric"] label {
         font-size: 0.85rem !important;
-        color: #555 !important;
     }
     /* Tab styling */
     .stTabs [data-baseweb="tab-list"] {
@@ -198,6 +198,27 @@ def run_query(query):
     return pd.read_sql_query(query, conn)
 
 
+def load_sql(filename):
+    """Read one of the queries in sql/queries/, so the app and the repo share it."""
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(base_dir, "sql", "queries", filename), encoding="utf-8") as f:
+        return f.read()
+
+
+# An order can have more than one review. Joining this instead of the raw table
+# keeps one row per order, so revenue and orders are not counted twice.
+REVIEWS = """(SELECT order_id, AVG(review_score) AS review_score
+              FROM order_reviews GROUP BY order_id)"""
+
+STATE_NAMES = {
+    "AL": "Alagoas", "AM": "Amazonas", "BA": "Bahia", "CE": "Ceará",
+    "DF": "Distrito Federal", "ES": "Espírito Santo", "GO": "Goiás",
+    "MA": "Maranhão", "MG": "Minas Gerais",
+    "PA": "Pará", "PR": "Paraná", "RJ": "Rio de Janeiro",
+    "RS": "Rio Grande do Sul", "SC": "Santa Catarina", "SP": "São Paulo",
+}
+
+
 # ── Plotly Template ──────────────────────────────────────────
 PLOTLY_TEMPLATE = "plotly_white"
 COLORS = {
@@ -228,7 +249,7 @@ def styled_header(title, subtitle=""):
 
 styled_header(
     "BharatCommerce — Business Intelligence Dashboard",
-    "Analyzing 100K+ orders across 8 relational tables | Olist Brazilian E-Commerce Dataset"
+    "96,478 delivered orders, September 2016 to August 2018 | Olist Brazilian E-Commerce Dataset"
 )
 
 # ══════════════════════════════════════════════════════════════
@@ -251,29 +272,30 @@ tab1, tab2, tab3, tab4, tab5 = st.tabs([
 with tab1:
 
     # ── KPI Row ──────────────────────────────────────────────
-    kpi_data = run_query("""
+    kpi_data = run_query(f"""
         SELECT
             ROUND(SUM(oi.price + oi.freight_value), 2) AS total_revenue,
             COUNT(DISTINCT o.order_id) AS total_orders,
             ROUND(AVG(oi.price + oi.freight_value), 2) AS avg_order_item_value,
-            ROUND(AVG(r.review_score), 2) AS avg_review,
+            (SELECT ROUND(AVG(r.review_score), 2)
+             FROM {REVIEWS} r JOIN orders d ON d.order_id = r.order_id
+             WHERE d.order_status = 'delivered') AS avg_review,
             COUNT(DISTINCT c.customer_unique_id) AS unique_customers,
             COUNT(DISTINCT oi.seller_id) AS active_sellers
         FROM orders o
         JOIN order_items oi ON o.order_id = oi.order_id
         JOIN customers c ON o.customer_id = c.customer_id
-        LEFT JOIN order_reviews r ON o.order_id = r.order_id
         WHERE o.order_status = 'delivered'
     """)
 
     k = kpi_data.iloc[0]
     c1, c2, c3, c4, c5, c6 = st.columns(6)
-    c1.metric("Total Revenue", f"R$ {k['total_revenue']:,.0f}")
-    c2.metric("Total Orders", f"{k['total_orders']:,}")
+    c1.metric("Total Revenue", f"R$ {k['total_revenue'] / 1e6:.2f}M")
+    c2.metric("Total Orders", f"{int(k['total_orders']):,}")
     c3.metric("Avg Order Item Value", f"R$ {k['avg_order_item_value']:,.0f}")
     c4.metric("Avg Review Score", f"⭐ {k['avg_review']:.2f}")
-    c5.metric("Unique Customers", f"{k['unique_customers']:,}")
-    c6.metric("Active Sellers", f"{k['active_sellers']:,}")
+    c5.metric("Unique Customers", f"{int(k['unique_customers']):,}")
+    c6.metric("Active Sellers", f"{int(k['active_sellers']):,}")
 
     st.divider()
 
@@ -290,6 +312,10 @@ with tab1:
         HAVING month >= '2017-01'
         ORDER BY month
     """)
+
+    month_rev = revenue_df.set_index("month")["revenue"]
+    rev_growth = month_rev["2018-01"] / month_rev["2017-01"]
+    rev_2018 = month_rev["2018-01":"2018-08"]
 
     fig_rev = make_subplots(specs=[[{"secondary_y": True}]])
     fig_rev.add_trace(
@@ -310,11 +336,11 @@ with tab1:
         secondary_y=True,
     )
     fig_rev.update_layout(
-        title="Monthly Revenue Grew 8x in 20 Months — Nov 2017 Black Friday Spike Visible",
+        title=f"Monthly revenue grew {rev_growth:.1f}x from January 2017 to January 2018",
         template=PLOTLY_TEMPLATE,
         height=420,
         legend=dict(orientation="h", yanchor="bottom", y=1.02),
-        margin=dict(t=60, b=40),
+        margin=dict(t=85, b=40),
     )
     fig_rev.update_yaxes(title_text="Revenue (R$)", secondary_y=False)
     fig_rev.update_yaxes(title_text="Order Count", secondary_y=True)
@@ -327,7 +353,9 @@ with tab1:
         state_rev = run_query("""
             SELECT
                 c.customer_state AS state,
-                ROUND(SUM(oi.price + oi.freight_value), 2) AS revenue
+                ROUND(SUM(oi.price + oi.freight_value), 2) AS revenue,
+                SUM(oi.price + oi.freight_value) * 100.0
+                    / SUM(SUM(oi.price + oi.freight_value)) OVER () AS pct
             FROM orders o
             JOIN order_items oi ON o.order_id = oi.order_id
             JOIN customers c ON o.customer_id = c.customer_id
@@ -339,7 +367,7 @@ with tab1:
         fig_state = px.bar(
             state_rev, x="state", y="revenue", color="revenue",
             color_continuous_scale="Blues",
-            title="SP, RJ, MG Alone Drive 62% of Total Revenue",
+            title=f"{', '.join(state_rev['state'][:3])} bring in {state_rev['pct'][:3].sum():.1f}% of revenue",
         )
         fig_state.update_layout(
             template=PLOTLY_TEMPLATE, height=380,
@@ -354,7 +382,8 @@ with tab1:
         cat_rev = run_query("""
             SELECT
                 COALESCE(p.product_category_name_english, 'uncategorized') AS category,
-                ROUND(SUM(oi.price), 2) AS revenue
+                ROUND(SUM(oi.price), 2) AS revenue,
+                SUM(oi.price) * 100.0 / SUM(SUM(oi.price)) OVER () AS pct
             FROM order_items oi
             JOIN products p ON oi.product_id = p.product_id
             JOIN orders o ON oi.order_id = o.order_id
@@ -366,7 +395,7 @@ with tab1:
         fig_cat = px.bar(
             cat_rev, x="revenue", y="category", orientation="h",
             color="revenue", color_continuous_scale="Purples",
-            title="Health & Beauty Leads — Top 10 Categories = 64% of Revenue",
+            title=f"Top 10 categories make up {cat_rev['pct'].sum():.1f}% of product sales",
         )
         fig_cat.update_layout(
             template=PLOTLY_TEMPLATE, height=380,
@@ -374,15 +403,14 @@ with tab1:
             margin=dict(t=50, b=40),
             yaxis=dict(autorange="reversed"),
         )
-        fig_cat.update_xaxes(title="Revenue (R$)")
+        fig_cat.update_xaxes(title="Product sales, without freight (R$)")
         fig_cat.update_yaxes(title="")
         st.plotly_chart(fig_cat, use_container_width=True)
 
-    st.success("""
-    **📌 Business Recommendation:** Revenue grew 8x from Jan 2017 to early 2018, but has
-    plateaued around R$1M/month since March 2018. The platform is transitioning from a growth
-    phase to a retention phase. Priority should shift from customer acquisition to reducing churn
-    and increasing repeat purchases (currently only 3%).
+    st.info(f"""
+    **What this shows:** monthly revenue grew {rev_growth:.1f}x between January 2017 and January
+    2018. From January to August 2018 it stayed between R\\$ {rev_2018.min() / 1e6:.2f}M and
+    R\\$ {rev_2018.max() / 1e6:.2f}M a month.
     """)
 
 
@@ -392,101 +420,98 @@ with tab1:
 
 with tab2:
 
-    # ── RFM Segmentation ─────────────────────────────────────
-    rfm_df = run_query("""
-        WITH rfm_raw AS (
-            SELECT
-                c.customer_unique_id,
-                CAST(julianday((SELECT MAX(order_purchase_timestamp) FROM orders))
-                    - julianday(MAX(o.order_purchase_timestamp)) AS INTEGER) AS recency_days,
-                COUNT(DISTINCT o.order_id) AS frequency,
-                ROUND(SUM(oi.price + oi.freight_value), 2) AS monetary
+    # ── Customers ────────────────────────────────────────────
+    # Group rules live in the SQL file. Frequency is the real order count,
+    # because 97% of customers ordered once.
+    rfm_df = run_query(load_sql("02_rfm_segmentation.sql"))
+
+    # A few people appear in two states. Each is counted where they first ordered.
+    cust_state = run_query("""
+        WITH first_order AS (
+            SELECT c.customer_unique_id, c.customer_state,
+                ROW_NUMBER() OVER (
+                    PARTITION BY c.customer_unique_id
+                    ORDER BY o.order_purchase_timestamp, o.order_id) AS n
             FROM customers c
             JOIN orders o ON c.customer_id = o.customer_id
-            JOIN order_items oi ON o.order_id = oi.order_id
             WHERE o.order_status = 'delivered'
-            GROUP BY c.customer_unique_id
-        ),
-        rfm_scores AS (
-            SELECT *, NTILE(5) OVER (ORDER BY recency_days DESC) AS r_score,
-                NTILE(5) OVER (ORDER BY frequency ASC) AS f_score,
-                NTILE(5) OVER (ORDER BY monetary ASC) AS m_score
-            FROM rfm_raw
         )
-        SELECT *, CASE
-            WHEN r_score >= 4 AND f_score >= 4 AND m_score >= 4 THEN 'Champions'
-            WHEN r_score >= 3 AND f_score >= 3 AND m_score >= 3 THEN 'Loyal Customers'
-            WHEN r_score >= 4 AND f_score <= 2 AND m_score >= 3 THEN 'Potential Loyalists'
-            WHEN r_score >= 4 AND f_score = 1 THEN 'New Customers'
-            WHEN r_score <= 2 AND f_score >= 3 AND m_score >= 3 THEN 'At Risk'
-            WHEN r_score <= 2 AND f_score >= 4 AND m_score >= 4 THEN 'Cant Lose Them'
-            WHEN r_score <= 2 AND f_score <= 2 AND m_score <= 2 THEN 'Hibernating'
-            WHEN r_score = 3 AND f_score >= 2 AND m_score >= 2 THEN 'Need Attention'
-            WHEN r_score <= 2 AND f_score <= 2 THEN 'About to Sleep'
-            ELSE 'Others'
-        END AS segment
-        FROM rfm_scores
+        SELECT customer_state AS state, COUNT(*) AS customers,
+            COUNT(*) * 100.0 / SUM(COUNT(*)) OVER () AS pct
+        FROM first_order
+        WHERE n = 1
+        GROUP BY customer_state
+        ORDER BY customers DESC
     """)
 
     # KPI row
     total_cust = len(rfm_df)
-    repeat_cust = len(rfm_df[rfm_df["frequency"] > 1])
-    at_risk = len(rfm_df[rfm_df["segment"] == "At Risk"])
-    champions = len(rfm_df[rfm_df["segment"] == "Champions"])
+    repeat = rfm_df["frequency"] > 1
+    repeat_cust = int(repeat.sum())
+    repeat_pct = repeat_cust / total_cust * 100
+    repeat_rev_pct = rfm_df.loc[repeat, "monetary"].sum() / rfm_df["monetary"].sum() * 100
 
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Total Customers", f"{total_cust:,}")
-    c2.metric("Repeat Buyers", f"{repeat_cust:,}", f"{repeat_cust/total_cust*100:.1f}%")
-    c3.metric("Champions", f"{champions:,}", f"{champions/total_cust*100:.1f}%")
-    c4.metric("At Risk", f"{at_risk:,}", f"{at_risk/total_cust*100:.1f}%", delta_color="inverse")
+    c2.metric("Ordered More Than Once", f"{repeat_cust:,}")
+    c3.metric("Share of Customers", f"{repeat_pct:.1f}%")
+    c4.metric("Their Share of Revenue", f"{repeat_rev_pct:.1f}%")
 
     st.divider()
 
     col_left, col_right = st.columns(2)
 
     with col_left:
-        # Segment donut chart
-        seg_counts = rfm_df["segment"].value_counts().reset_index()
-        seg_counts.columns = ["segment", "count"]
-
-        segment_colors = {
-            "Champions": "#06d6a0", "Loyal Customers": "#4361ee",
-            "Potential Loyalists": "#4cc9f0", "New Customers": "#80ed99",
-            "At Risk": "#ef476f", "Cant Lose Them": "#d00000",
-            "Hibernating": "#adb5bd", "Need Attention": "#ffd166",
-            "About to Sleep": "#dee2e6", "Others": "#e9ecef",
-        }
-
-        fig_donut = px.pie(
-            seg_counts, values="count", names="segment",
-            hole=0.5,
-            color="segment",
-            color_discrete_map=segment_colors,
-            title="23% of Customers Are At Risk — Largest Revenue Segment",
+        top_states = cust_state.head(10).copy()
+        top_states["name"] = top_states["state"].map(STATE_NAMES).fillna(top_states["state"])
+        fig_states = px.bar(
+            top_states, x="customers", y="name", orientation="h",
+            text=top_states["pct"].map("{:.1f}%".format),
+            color_discrete_sequence=[COLORS["primary"]],
+            title=f"Three states have {cust_state['pct'][:3].sum():.1f}% of customers",
         )
-        fig_donut.update_layout(
+        fig_states.update_layout(
             template=PLOTLY_TEMPLATE, height=440,
-            margin=dict(t=50, b=20),
+            margin=dict(t=50, b=40),
+            yaxis=dict(autorange="reversed", title=""),
+            xaxis=dict(title="Customers", range=[0, top_states["customers"].max() * 1.15]),
         )
-        st.plotly_chart(fig_donut, use_container_width=True)
+        fig_states.update_traces(textposition="outside")
+        st.plotly_chart(fig_states, use_container_width=True)
 
     with col_right:
-        # RFM scatter: Recency vs Monetary, colored by segment
-        scatter_sample = rfm_df.sample(n=min(5000, len(rfm_df)), random_state=42)
-        fig_scatter = px.scatter(
-            scatter_sample, x="recency_days", y="monetary",
-            color="segment", color_discrete_map=segment_colors,
-            opacity=0.5, size_max=8,
-            title="RFM Scatter: Champions (Top-Right) vs At Risk (Bottom-Left)",
+        groups = rfm_df.groupby("segment").agg(
+            customers=("monetary", "size"), revenue=("monetary", "sum"),
         )
-        fig_scatter.update_layout(
-            template=PLOTLY_TEMPLATE, height=440,
-            xaxis_title="Recency (days since last purchase)",
-            yaxis_title="Monetary (R$ total spent)",
-            margin=dict(t=50, b=40),
-            legend=dict(font=dict(size=10)),
+        groups = (groups / groups.sum() * 100).reindex([
+            "One order, last 180 days, high spend", "One order, last 180 days",
+            "One order, older, high spend", "One order, older",
+            "Repeat, last 180 days", "Repeat, older",
+        ])
+        fig_groups = go.Figure([
+            go.Bar(
+                y=groups.index, x=groups[col], name=name, orientation="h",
+                marker_color=color, text=groups[col].map("{:.1f}%".format),
+                textposition="outside",
+            )
+            for col, name, color in [
+                ("customers", "% of customers", COLORS["primary"]),
+                ("revenue", "% of revenue", COLORS["success"]),
+            ]
+        ])
+        fig_groups.update_layout(
+            template=PLOTLY_TEMPLATE, height=440, barmode="group",
+            title="Customers by how recently, how often and how much they buy",
+            margin=dict(t=80, b=40),
+            legend=dict(orientation="h", yanchor="bottom", y=1.0, traceorder="normal"),
+            yaxis=dict(autorange="reversed", title="", automargin=True),
+            xaxis=dict(title="%", range=[0, groups.max().max() * 1.15]),
         )
-        st.plotly_chart(fig_scatter, use_container_width=True)
+        st.plotly_chart(fig_groups, use_container_width=True)
+        st.caption(
+            "Counted back from the last delivered order in the data (29 August 2018). "
+            "High spend means the top fifth of customers by total spent."
+        )
 
     # ── Cohort Retention Heatmap ─────────────────────────────
     st.subheader("Cohort Retention Heatmap")
@@ -537,14 +562,18 @@ with tab2:
         values="retention_pct", aggfunc="first",
     ).fillna(0)
 
+    # Month 0 is 100% by definition and would wash out every other cell.
+    pivot = pivot.drop(columns=0)
+
     fig_heatmap = px.imshow(
         pivot.values,
         labels=dict(x="Months After First Purchase", y="Cohort", color="Retention %"),
         x=[f"Month {int(c)}" for c in pivot.columns],
         y=pivot.index.tolist(),
-        color_continuous_scale="RdYlGn",
+        color_continuous_scale="Blues",
+        text_auto=".2f",
         aspect="auto",
-        title="Cohort Retention Drops Below 1% by Month 1 — Critical Retention Failure",
+        title="Share of each month's new customers who ordered again, by months since first order",
     )
     fig_heatmap.update_layout(
         template=PLOTLY_TEMPLATE, height=420,
@@ -552,11 +581,26 @@ with tab2:
     )
     st.plotly_chart(fig_heatmap, use_container_width=True)
 
-    st.warning("""
-    **⚠️ Retention Crisis:** Only 3% of customers ever make a repeat purchase. The cohort
-    heatmap shows retention drops below 1% in the very first month across ALL cohorts — no
-    improvement over time. Recommendation: Implement a post-purchase email campaign at Day 7,
-    14, and 21 — 51% of repeat buyers return within 30 days, so this is the highest-impact window.
+    second_order = run_query("""
+        WITH seq AS (
+            SELECT c.customer_unique_id, o.order_purchase_timestamp AS ts,
+                ROW_NUMBER() OVER (
+                    PARTITION BY c.customer_unique_id
+                    ORDER BY o.order_purchase_timestamp, o.order_id) AS n
+            FROM customers c
+            JOIN orders o ON c.customer_id = o.customer_id
+            WHERE o.order_status = 'delivered'
+        )
+        SELECT SUM(date(a.ts) = date(b.ts)) AS same_day, COUNT(*) AS total
+        FROM seq a
+        JOIN seq b ON a.customer_unique_id = b.customer_unique_id AND a.n = 1 AND b.n = 2
+    """).iloc[0]
+
+    st.info(f"""
+    **What this shows:** {repeat_cust:,} of {total_cust:,} customers ({repeat_pct:.1f}%) ordered more
+    than once, and {int(second_order['same_day']):,} of them placed the second order on the same day as
+    the first. In every monthly group shown, at most {pivot.max().max():.2f}% ordered again in any
+    one of the next six months.
     """)
 
 
@@ -567,21 +611,23 @@ with tab2:
 with tab3:
 
     # ── KPIs ─────────────────────────────────────────────────
-    ops_kpi = run_query("""
+    # Late means the parcel arrived after the promised date. Arriving on that
+    # date is on time: the data stores the promise as midnight at its start.
+    ops_kpi = run_query(f"""
         SELECT
             ROUND(AVG(CAST(julianday(o.order_delivered_customer_date)
                 - julianday(o.order_purchase_timestamp) AS REAL)), 1) AS avg_delivery_days,
-            ROUND(SUM(CASE WHEN julianday(o.order_delivered_customer_date)
-                > julianday(o.order_estimated_delivery_date) THEN 1 ELSE 0 END)
+            ROUND(SUM(CASE WHEN date(o.order_delivered_customer_date)
+                > date(o.order_estimated_delivery_date) THEN 1 ELSE 0 END)
                 * 100.0 / COUNT(*), 1) AS late_pct,
-            ROUND(AVG(CASE WHEN julianday(o.order_delivered_customer_date)
-                > julianday(o.order_estimated_delivery_date)
+            ROUND(AVG(CASE WHEN date(o.order_delivered_customer_date)
+                > date(o.order_estimated_delivery_date)
                 THEN r.review_score END), 2) AS late_avg_review,
-            ROUND(AVG(CASE WHEN julianday(o.order_delivered_customer_date)
-                <= julianday(o.order_estimated_delivery_date)
+            ROUND(AVG(CASE WHEN date(o.order_delivered_customer_date)
+                <= date(o.order_estimated_delivery_date)
                 THEN r.review_score END), 2) AS ontime_avg_review
         FROM orders o
-        LEFT JOIN order_reviews r ON o.order_id = r.order_id
+        LEFT JOIN {REVIEWS} r ON o.order_id = r.order_id
         WHERE o.order_status = 'delivered'
           AND o.order_delivered_customer_date IS NOT NULL
           AND o.order_estimated_delivery_date IS NOT NULL
@@ -594,7 +640,7 @@ with tab3:
     c1.metric("Avg Delivery Time", f"{ok['avg_delivery_days']} days")
     c2.metric("Late Delivery Rate", f"{ok['late_pct']}%")
     c3.metric("On-Time Avg Review", f"⭐ {ok['ontime_avg_review']}")
-    c4.metric("Late Avg Review", f"⭐ {ok['late_avg_review']}", f"-{review_gap:.2f} stars", delta_color="inverse")
+    c4.metric("Late Avg Review", f"⭐ {ok['late_avg_review']}", f"-{review_gap:.2f} stars")
 
     st.divider()
 
@@ -606,8 +652,8 @@ with tab3:
             SELECT c.customer_state AS state,
                 ROUND(AVG(CAST(julianday(o.order_delivered_customer_date)
                     - julianday(o.order_purchase_timestamp) AS REAL)), 1) AS avg_days,
-                ROUND(SUM(CASE WHEN julianday(o.order_delivered_customer_date)
-                    > julianday(o.order_estimated_delivery_date) THEN 1 ELSE 0 END)
+                ROUND(SUM(CASE WHEN date(o.order_delivered_customer_date)
+                    > date(o.order_estimated_delivery_date) THEN 1 ELSE 0 END)
                     * 100.0 / COUNT(*), 1) AS late_pct
             FROM orders o
             JOIN customers c ON o.customer_id = c.customer_id
@@ -619,17 +665,19 @@ with tab3:
             ORDER BY avg_days DESC
         """)
 
+        slowest, fastest = state_del.iloc[0], state_del.iloc[-1]
         fig_del = px.bar(
             state_del, x="state", y="avg_days", color="late_pct",
             color_continuous_scale="RdYlGn_r",
-            title="AM & AP Take 26-28 Days to Deliver — SP Gets Orders in 8 Days",
+            title=(f"Delivery takes {fastest['avg_days']:.0f} days in {STATE_NAMES.get(fastest['state'], fastest['state'])}, "
+                   f"{slowest['avg_days']:.0f} in {STATE_NAMES.get(slowest['state'], slowest['state'])}"),
         )
         fig_del.update_layout(
             template=PLOTLY_TEMPLATE, height=400,
             coloraxis_colorbar_title="Late %",
             margin=dict(t=50, b=40),
         )
-        fig_del.update_xaxes(title="Customer State")
+        fig_del.update_xaxes(title="Customer state (100 or more orders)")
         fig_del.update_yaxes(title="Avg Delivery Days")
         st.plotly_chart(fig_del, use_container_width=True)
 
@@ -667,8 +715,8 @@ with tab3:
                 COUNT(*) AS orders
             FROM (
                 SELECT
-                    CAST(julianday(o.order_delivered_customer_date)
-                         - julianday(o.order_estimated_delivery_date) AS INTEGER) AS days_late,
+                    CAST(julianday(date(o.order_delivered_customer_date))
+                         - julianday(date(o.order_estimated_delivery_date)) AS INTEGER) AS days_late,
                     r.review_score
                 FROM orders o
                 JOIN order_reviews r ON o.order_id = r.order_id
@@ -681,17 +729,11 @@ with tab3:
             ORDER BY bucket_center
         """)
 
-        fig_corr = px.scatter(
-            bucket_df, x="bucket_center", y="avg_review",
-            size="orders", text="label",
-            title="Late Delivery Destroys Reviews: 4.3★ On-Time → 1.7★ When 11+ Days Late",
-        )
-
         # Add trend line
         raw_delivery = run_query("""
             SELECT
-                CAST(julianday(o.order_delivered_customer_date)
-                     - julianday(o.order_estimated_delivery_date) AS INTEGER) AS days_late,
+                CAST(julianday(date(o.order_delivered_customer_date))
+                     - julianday(date(o.order_estimated_delivery_date)) AS INTEGER) AS days_late,
                 r.review_score
             FROM orders o
             JOIN order_reviews r ON o.order_id = r.order_id
@@ -702,6 +744,14 @@ with tab3:
         slope, intercept, r_val, p_val, std_err = stats.linregress(
             raw_delivery["days_late"], raw_delivery["review_score"]
         )
+        very_late = raw_delivery.loc[raw_delivery["days_late"] >= 6, "review_score"]
+
+        fig_corr = px.scatter(
+            bucket_df, x="bucket_center", y="avg_review",
+            size="orders", text="label",
+            title=f"Late orders average {ok['late_avg_review']} stars, on-time orders {ok['ontime_avg_review']}",
+        )
+
         x_line = [-25, 50]
         y_line = [intercept + slope * x for x in x_line]
         fig_corr.add_trace(go.Scatter(
@@ -719,12 +769,12 @@ with tab3:
         fig_corr.update_traces(textposition="top center", selector=dict(mode="markers+text"))
         st.plotly_chart(fig_corr, use_container_width=True)
 
-    st.error(f"""
-    **🚨 Critical Finding:** Late deliveries cause a **{review_gap:.2f}-star review drop**
-    (from {ok['ontime_avg_review']}★ to {ok['late_avg_review']}★). The regression shows every
-    additional late day costs **{abs(slope):.3f} stars** (r = {r_val:.2f}, p ≈ 0).
-    78% of customers receiving orders 6+ days late give 1-2 stars.
-    Recommendation: Invest in logistics partnerships for northeast states where late rates exceed 15%.
+    st.info(f"""
+    **What this shows:** orders that arrived after the promised date average
+    {ok['late_avg_review']} stars, against {ok['ontime_avg_review']} for the rest, a gap of
+    {review_gap:.2f}. Of orders six or more days late, {(very_late <= 2).mean() * 100:.0f}% got one or
+    two stars. Later delivery goes with lower scores (r = {r_val:.2f}), but this data cannot prove
+    that lateness alone is the cause.
     """)
 
 
@@ -798,7 +848,7 @@ with tab4:
             decile_df, x="decile", y="pct",
             text="pct",
             color="pct", color_continuous_scale="Reds",
-            title="Top 10% of Sellers Generate 66% of Revenue — Extreme Concentration",
+            title="Share of revenue by seller group, from the largest tenth to the smallest",
         )
         fig_decile.update_layout(
             template=PLOTLY_TEMPLATE, height=400,
@@ -820,9 +870,9 @@ with tab4:
                     ROUND(SUM(oi.price + oi.freight_value), 2) AS revenue,
                     ROUND(AVG(CAST(julianday(o.order_delivered_carrier_date)
                         - julianday(o.order_purchase_timestamp) AS REAL)), 1) AS ship_days,
-                    ROUND(SUM(CASE WHEN julianday(o.order_delivered_customer_date)
-                        > julianday(o.order_estimated_delivery_date) THEN 1 ELSE 0 END)
-                        * 100.0 / COUNT(*), 1) AS late_pct
+                    ROUND(COUNT(DISTINCT CASE WHEN date(o.order_delivered_customer_date)
+                        > date(o.order_estimated_delivery_date) THEN o.order_id END)
+                        * 100.0 / COUNT(DISTINCT o.order_id), 1) AS late_pct
                 FROM order_items oi
                 JOIN orders o ON oi.order_id = o.order_id
                 JOIN sellers s ON oi.seller_id = s.seller_id
@@ -837,7 +887,7 @@ with tab4:
                     ROUND(AVG(r.review_score), 2) AS avg_review,
                     ROUND(SUM(CASE WHEN r.review_score <= 2 THEN 1 ELSE 0 END)
                         * 100.0 / COUNT(*), 1) AS bad_pct
-                FROM order_items oi
+                FROM (SELECT DISTINCT seller_id, order_id FROM order_items) oi
                 JOIN orders o ON oi.order_id = o.order_id
                 JOIN order_reviews r ON o.order_id = r.order_id
                 WHERE o.order_status = 'delivered'
@@ -851,7 +901,7 @@ with tab4:
             LIMIT 10
         """)
 
-        st.markdown("##### ⚠️ Bottom 10 Sellers — Flagged for Review/Removal")
+        st.markdown("##### Ten lowest-rated sellers with 10 or more delivered orders")
         st.dataframe(
             bottom_sellers.style.format({
                 "revenue": "R$ {:,.0f}",
@@ -865,11 +915,10 @@ with tab4:
             height=400,
         )
 
-    st.warning("""
-    **⚠️ Concentration Risk:** Top 10% of sellers drive 66% of revenue. Losing even one top-10
-    seller would cost 1-1.6% of total revenue. Recommendation: (1) Build a seller retention
-    program for top decile sellers, (2) Actively recruit in underserved states (Bahia, Pará,
-    Pernambuco), and (3) Remove the 8 sellers flagged with quality scores below 30.
+    st.info("""
+    **How to read this:** revenue is what buyers paid for each seller's items plus freight, on
+    delivered orders. Several of the lowest-rated sellers have only 10 to 20 orders, so a few bad
+    reviews move their average a lot.
     """)
 
 
@@ -912,6 +961,19 @@ with tab5:
     state_filter = "'" + "','".join(selected_states) + "'" if selected_states else "'SP'"
     cat_filter = "'" + "','".join(selected_cats) + "'" if selected_cats else "'health_beauty'"
 
+    filtered_from = f"""
+        FROM orders o
+        JOIN order_items oi ON o.order_id = oi.order_id
+        JOIN customers c ON o.customer_id = c.customer_id
+        JOIN products p ON oi.product_id = p.product_id
+        LEFT JOIN {REVIEWS} r ON o.order_id = r.order_id
+        WHERE o.order_status = 'delivered'
+          AND c.customer_state IN ({state_filter})
+          AND COALESCE(p.product_category_name_english, 'uncategorized') IN ({cat_filter})
+          AND strftime('%Y-%m', o.order_purchase_timestamp) >= '{date_range[0]}'
+          AND strftime('%Y-%m', o.order_purchase_timestamp) <= '{date_range[1]}'
+    """
+
     filtered_df = run_query(f"""
         SELECT
             strftime('%Y-%m', o.order_purchase_timestamp) AS month,
@@ -920,16 +982,7 @@ with tab5:
             ROUND(SUM(oi.price + oi.freight_value), 2) AS revenue,
             COUNT(DISTINCT o.order_id) AS orders,
             ROUND(AVG(r.review_score), 2) AS avg_review
-        FROM orders o
-        JOIN order_items oi ON o.order_id = oi.order_id
-        JOIN customers c ON o.customer_id = c.customer_id
-        JOIN products p ON oi.product_id = p.product_id
-        LEFT JOIN order_reviews r ON o.order_id = r.order_id
-        WHERE o.order_status = 'delivered'
-          AND c.customer_state IN ({state_filter})
-          AND COALESCE(p.product_category_name_english, 'uncategorized') IN ({cat_filter})
-          AND strftime('%Y-%m', o.order_purchase_timestamp) >= '{date_range[0]}'
-          AND strftime('%Y-%m', o.order_purchase_timestamp) <= '{date_range[1]}'
+        {filtered_from}
         GROUP BY month, state, category
         ORDER BY month
     """)
@@ -937,12 +990,17 @@ with tab5:
     if filtered_df.empty:
         st.info("No data for the selected filters. Try adjusting your selection.")
     else:
-        # KPIs for filtered data
+        # KPIs for filtered data. Orders are counted once here, even when an
+        # order has items in two of the selected categories.
+        fk = run_query(f"""
+            SELECT COUNT(*) AS orders, AVG(review_score) AS avg_review
+            FROM (SELECT DISTINCT o.order_id, r.review_score {filtered_from})
+        """).iloc[0]
         fk1, fk2, fk3, fk4 = st.columns(4)
         fk1.metric("Filtered Revenue", f"R$ {filtered_df['revenue'].sum():,.0f}")
-        fk2.metric("Filtered Orders", f"{filtered_df['orders'].sum():,}")
-        fk3.metric("Avg Review", f"⭐ {filtered_df['avg_review'].mean():.2f}")
-        fk4.metric("Data Points", f"{len(filtered_df):,}")
+        fk2.metric("Filtered Orders", f"{int(fk['orders']):,}")
+        fk3.metric("Avg Review", f"⭐ {fk['avg_review']:.2f}")
+        fk4.metric("Table Rows", f"{len(filtered_df):,}")
 
         st.divider()
 

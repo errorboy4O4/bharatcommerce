@@ -2,9 +2,8 @@
 -- BharatCommerce — Query 10: Delivery vs Reviews Correlation
 -- ============================================================
 -- Business Question:
---   Quantify: for every 1 extra day of late delivery, how
---   much does the average review score drop? What's the
---   financial cost of late deliveries?
+--   How do review scores differ between early, on-time and
+--   late deliveries?
 --
 -- SQL Concepts Used:
 --   ✓ Computed columns — date arithmetic for late days
@@ -35,15 +34,15 @@ WITH order_delivery AS (
             julianday(o.order_delivered_customer_date)
             - julianday(o.order_purchase_timestamp)
         AS INTEGER) AS total_delivery_days,
-        -- Days late (positive = late, negative = early)
+        -- Calendar days late (positive = late, negative = early)
         CAST(
-            julianday(o.order_delivered_customer_date)
-            - julianday(o.order_estimated_delivery_date)
+            julianday(date(o.order_delivered_customer_date))
+            - julianday(date(o.order_estimated_delivery_date))
         AS INTEGER) AS days_late,
         -- Was it late?
         CASE
-            WHEN julianday(o.order_delivered_customer_date)
-                 > julianday(o.order_estimated_delivery_date)
+            WHEN date(o.order_delivered_customer_date)
+                 > date(o.order_estimated_delivery_date)
             THEN 'Late'
             ELSE 'On Time'
         END AS delivery_status
